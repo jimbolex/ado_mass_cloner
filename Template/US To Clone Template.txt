@@ -1,0 +1,30 @@
+#=======================================================================================#
+#											#
+# HOW TO USE THIS FILE:									#
+#											#
+# 1. Add just the User Story ID or IDs that you need to clone. No additional text.	#
+# 2. You can add your User Story IDs in any of the following ways:			#
+#	2.1. 123456, 123457, 123458, ...						#
+#	2.2. 123456									#
+#	     123457									#
+#	     123458									#
+# 3. The titles below, starting with the hash symbol (#), are just for guidance. You 	#
+#    can place your IDs anywhere in this file as long they don't have a hash symbol	#
+#    in front of them. If they have it, will be considered a comment and will be 	#
+#    ignored.										#
+# 4. You are not forced to use this file. You can add your own .txt file and place it	#
+#    in the same folder where this file is located and the DevOps Mass Cloner app	#
+#    will consume it and clone your User Stories. Check with the admin of this		#
+#    app and request the path or URL of the Input folder to place your own files	#
+#    with your US IDs and they will be processed as long as them comply with the	# 
+#    format established in bullet #2.							#
+# 5. This could be a shared file in a cloud folder, so be careful not to delete any	#
+#    other User Story IDs already available in this file while you add yours and	#
+#    manually save your changes (ctrl + s) before closing the file.			#
+#=======================================================================================#
+
+# Any custom header if you like
+
+
+
+

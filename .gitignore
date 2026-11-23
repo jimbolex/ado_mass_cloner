@@ -1,2 +1,10 @@
-# ignore txt files
+# Ignore txt files
 *.txt
+
+# Ignore dev files
+DevOps_US_Mass_Clone_Script - Dev.ps1
+config - Dev.xml
+
+
+# Exceptions
+!US To Clone Template.txt

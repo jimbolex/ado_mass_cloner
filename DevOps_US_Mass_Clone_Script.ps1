@@ -158,9 +158,9 @@ function Invoke-AdoRestMethodWithRetry {
         try {
 
             $invokeParams = @{
-                Uri     = $Uri
-                Method  = $Method
-                Headers = $Headers
+                Uri         = $Uri
+                Method      = $Method
+                Headers     = $Headers
                 ErrorAction = 'Stop'
             }
 
@@ -204,6 +204,172 @@ function Invoke-AdoRestMethodWithRetry {
 
             Write-Warning `
                 "Azure DevOps request failed. Retrying in $delaySeconds second(s) (attempt $($attempt + 1) of $MaxAttempts)..."
+
+            Start-Sleep -Seconds $delaySeconds
+        }
+    }
+}
+
+function Invoke-AdoAttachmentUpload {
+
+    param (
+        [Parameter(Mandatory)]
+        [string]$Uri,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Headers,
+
+        [Parameter(Mandatory)]
+        [byte[]]$Body
+    )
+
+    return Invoke-RestMethod `
+        -Uri $Uri `
+        -Method Post `
+        -Headers $Headers `
+        -ContentType "application/octet-stream" `
+        -Body $Body `
+        -ErrorAction Stop
+}
+
+function Add-AdoAttachmentRelation {
+
+    param (
+        [Parameter(Mandatory)]
+        [int]$WorkItemId,
+
+        [Parameter(Mandatory)]
+        [string]$AttachmentId,
+
+        [Parameter(Mandatory)]
+        [string]$AttachmentUrl,
+
+        [Parameter(Mandatory)]
+        [string]$FileName,
+
+        [Parameter(Mandatory)]
+        [string]$OrganizationUrl,
+
+        [Parameter(Mandatory)]
+        [string]$Project,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Headers,
+
+        [Parameter(Mandatory)]
+        [int]$MaxAttempts,
+
+        [Parameter(Mandatory)]
+        [int]$RetryDelaySeconds
+    )
+
+    $attachmentPatch = ConvertTo-Json -InputObject @(
+        @{
+            op    = "add"
+            path  = "/relations/-"
+            value = @{
+                rel        = "AttachedFile"
+                url        = $AttachmentUrl
+                attributes = @{
+                    name = $FileName
+                }
+            }
+        }
+    ) -Depth 10 -Compress
+
+    if ([string]::IsNullOrWhiteSpace($attachmentPatch)) {
+        throw "The attachment JSON Patch body is empty."
+    }
+
+    $null = $attachmentPatch | ConvertFrom-Json
+
+    $updateUrl =
+    "$OrganizationUrl/$Project/_apis/wit/workitems/$($WorkItemId)?api-version=7.1"
+
+    $verificationUrl =
+    "$OrganizationUrl/$Project/_apis/wit/workitems/$($WorkItemId)?`$expand=relations&api-version=7.1"
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+
+        try {
+
+            $null = Invoke-RestMethod `
+                -Uri $updateUrl `
+                -Method Patch `
+                -Headers $Headers `
+                -ContentType "application/json-patch+json" `
+                -Body ([System.Text.Encoding]::UTF8.GetBytes($attachmentPatch)) `
+                -ErrorAction Stop
+
+            return
+        }
+        catch {
+
+            $patchError = $_
+
+            # ----------------------------------------------------
+            # Permanent PATCH failure - do not retry
+            # ----------------------------------------------------
+
+            $isRetryable = Test-AdoRetryableException `
+                -ErrorRecord $patchError
+
+            if (-not $isRetryable) {
+                throw
+            }
+
+            # ----------------------------------------------------
+            # PATCH failed ambiguously.
+            # Check whether Azure DevOps actually committed it.
+            # ----------------------------------------------------
+
+            try {
+
+                $verifiedWorkItem = Invoke-AdoRestMethodWithRetry `
+                    -Uri $verificationUrl `
+                    -Method Get `
+                    -Headers $Headers `
+                    -MaxAttempts $MaxAttempts `
+                    -RetryDelaySeconds $RetryDelaySeconds
+
+                $relationExists = @(
+                    $verifiedWorkItem.relations |
+                    Where-Object {
+                        $_.rel -eq "AttachedFile" -and
+                        $_.url -like "*$AttachmentId*"
+                    }
+                ).Count -gt 0
+
+                if ($relationExists) {
+
+                    Write-Warning `
+                        "Attachment link request reported an error, but the relation was verified successfully."
+
+                    return
+                }
+            }
+            catch {
+
+                # Verification itself failed.
+                # We still have the original PATCH error and cannot
+                # safely conclude that the relation does not exist.
+                throw $patchError
+            }
+
+            # ----------------------------------------------------
+            # Relation was verified as absent
+            # ----------------------------------------------------
+
+            if ($attempt -ge $MaxAttempts) {
+                throw $patchError
+            }
+
+            $delaySeconds =
+            $RetryDelaySeconds *
+            [math]::Pow(2, $attempt - 1)
+
+            Write-Warning `
+                "Attachment link failed and relation was not found. Retrying in $delaySeconds second(s) (attempt $($attempt + 1) of $MaxAttempts)..."
 
             Start-Sleep -Seconds $delaySeconds
         }
@@ -630,6 +796,235 @@ function Get-CloneTitleAndDescription {
 
 } 
 
+function Find-AdoWorkItemByMcoTag {
+
+    param (
+        [Parameter(Mandatory)]
+        [string]$CloneOperationTag,
+
+        [Parameter(Mandatory)]
+        [string]$OrganizationUrl,
+
+        [Parameter(Mandatory)]
+        [string]$Project,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Headers,
+
+        [Parameter(Mandatory)]
+        [int]$MaxAttempts,
+
+        [Parameter(Mandatory)]
+        [int]$RetryDelaySeconds
+    )
+
+    $wiqlUrl =
+    "$OrganizationUrl/$Project/_apis/wit/wiql?api-version=7.1"
+
+    $escapedTag = $CloneOperationTag.Replace("'", "''")
+
+    $wiqlBody = @{
+        query = @"
+SELECT [System.Id]
+FROM WorkItems
+WHERE
+    [System.TeamProject] = '$Project'
+    AND [System.WorkItemType] = 'User Story'
+    AND [System.Tags] CONTAINS '$escapedTag'
+"@
+    } | ConvertTo-Json
+
+    $result = Invoke-AdoRestMethodWithRetry `
+        -Uri $wiqlUrl `
+        -Method Post `
+        -Headers $Headers `
+        -ContentType "application/json" `
+        -Body $wiqlBody `
+        -MaxAttempts $MaxAttempts `
+        -RetryDelaySeconds $RetryDelaySeconds
+
+    if (
+        $null -eq $result -or
+        $null -eq $result.workItems
+    ) {
+        return $null
+    }
+
+    $Idmatches = @($result.workItems)
+
+    if ($Idmatches.Count -eq 0) {
+        return $null
+    }
+
+    if ($Idmatches.Count -gt 1) {
+        $foundIds = (
+            $Idmatches |
+            ForEach-Object {
+                $_.id
+            }
+        ) -join ", "
+
+        throw "Multiple User Stories were found with clone operation tag '$CloneOperationTag'. Found IDs: $foundIds"
+    }
+
+    $foundWorkItem = $Idmatches | Select-Object -First 1
+
+    if (
+        $null -eq $foundWorkItem -or
+        $null -eq $foundWorkItem.id
+    ) {
+        return $null
+    }
+
+    return [int]$foundWorkItem.id
+}
+
+function Remove-AdoCloneOperationTag {
+
+    param (
+        [Parameter(Mandatory)]
+        [int]$WorkItemId,
+
+        [Parameter(Mandatory)]
+        [string]$CloneOperationTag,
+
+        [Parameter(Mandatory)]
+        [string]$OrganizationUrl,
+
+        [Parameter(Mandatory)]
+        [string]$Project,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Headers,
+
+        [Parameter(Mandatory)]
+        [int]$MaxAttempts,
+
+        [Parameter(Mandatory)]
+        [int]$RetryDelaySeconds
+    )
+
+    # ------------------------------------------------------------
+    # Retrieve latest User Story state
+    # ------------------------------------------------------------
+
+    $workItem = Get-AdoWorkItem `
+        -WorkItemId $WorkItemId `
+        -OrganizationUrl $OrganizationUrl `
+        -Project $Project `
+        -Headers $Headers `
+        -MaxAttempts $MaxAttempts `
+        -RetryDelaySeconds $RetryDelaySeconds
+
+    $currentTags = [string]$workItem.fields.'System.Tags'
+
+   # ------------------------------------------------------------
+# Parse current tags
+# ------------------------------------------------------------
+
+$currentTagList = @(
+    $currentTags -split ";" |
+        ForEach-Object {
+            $_.Trim()
+        } |
+        Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_)
+        }
+)
+
+    # ------------------------------------------------------------
+    # Nothing to remove
+    # ------------------------------------------------------------
+
+    if ($CloneOperationTag -notin $currentTagList) {
+
+        Write-Warning `
+            "Clone operation tag '$CloneOperationTag' was not found on User Story $WorkItemId."
+
+        return
+    }
+
+    # ------------------------------------------------------------
+    # Remove ONLY the exact MCO tag
+    # ------------------------------------------------------------
+
+    $remainingTags = @(
+        $currentTagList |
+        Where-Object {
+            $_ -ne $CloneOperationTag
+        }
+    )
+
+    # ------------------------------------------------------------
+    # Build Tags PATCH
+    # ------------------------------------------------------------
+
+    if ($remainingTags.Count -gt 0) {
+
+        $tagPatch = @(
+            @{
+                op    = "replace"
+                path  = "/fields/System.Tags"
+                value = ($remainingTags -join "; ")
+            }
+        )
+    }
+    else {
+
+        $tagPatch = @(
+            @{
+                op   = "remove"
+                path = "/fields/System.Tags"
+            }
+        )
+    }
+
+    $jsonPatch = ConvertTo-Json `
+        -InputObject @($tagPatch) `
+        -Depth 10 `
+        -Compress
+
+    $updateUrl =
+        "$OrganizationUrl/$Project/_apis/wit/workitems/$($WorkItemId)?api-version=7.1"
+
+    $null = Invoke-RestMethod `
+        -Uri $updateUrl `
+        -Method Patch `
+        -Headers $Headers `
+        -ContentType "application/json-patch+json" `
+        -Body ([System.Text.Encoding]::UTF8.GetBytes($jsonPatch)) `
+        -ErrorAction Stop
+
+    # ------------------------------------------------------------
+    # Verify cleanup
+    # ------------------------------------------------------------
+
+    $verifiedWorkItem = Get-AdoWorkItem `
+        -WorkItemId $WorkItemId `
+        -OrganizationUrl $OrganizationUrl `
+        -Project $Project `
+        -Headers $Headers `
+        -MaxAttempts $MaxAttempts `
+        -RetryDelaySeconds $RetryDelaySeconds
+
+    $verifiedTags = @(
+        ([string]$verifiedWorkItem.fields.'System.Tags') -split ";" |
+        ForEach-Object {
+            $_.Trim()
+        } |
+        Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_)
+        }
+    )
+
+    if ($CloneOperationTag -in $verifiedTags) {
+
+        throw "Clone operation tag '$CloneOperationTag' could not be removed from User Story $WorkItemId."
+    }
+
+    Write-Host "Clone operation tag removed successfully." -ForegroundColor Green
+}
+
 function New-AdoUserStoryClone {
 
     param (
@@ -655,7 +1050,16 @@ function New-AdoUserStoryClone {
         [string]$Project,
 
         [Parameter(Mandatory)]
-        [hashtable]$Headers
+        [hashtable]$Headers,
+
+        [Parameter(Mandatory)]
+        [string]$CloneOperationTag,
+
+        [Parameter(Mandatory)]
+        [int]$MaxAttempts,
+
+        [Parameter(Mandatory)]
+        [int]$RetryDelaySeconds
     )
 
     # ------------------------------------------------------------
@@ -711,15 +1115,21 @@ function New-AdoUserStoryClone {
 
     # Tags
 
-    $tags = $SourceWorkItem.fields.'System.Tags'
+    $sourceTags = $SourceWorkItem.fields.'System.Tags'
 
-    if (-not [string]::IsNullOrWhiteSpace($tags)) {
+    if ([string]::IsNullOrWhiteSpace($sourceTags)) {
 
-        $body += @{
-            op    = "add"
-            path  = "/fields/System.Tags"
-            value = $tags
-        }
+        $cloneTags = $CloneOperationTag
+    }
+    else {
+
+        $cloneTags = "$sourceTags; $CloneOperationTag"
+    }
+
+    $body += @{
+        op    = "add"
+        path  = "/fields/System.Tags"
+        value = $cloneTags
     }
 
     # ------------------------------------------------------------
@@ -793,14 +1203,89 @@ function New-AdoUserStoryClone {
     Write-Host ""
     Write-Host "Creating cloned User Story..."
 
-    $newWorkItem = Invoke-RestMethod `
-        -Uri $createUrl `
-        -Method Post `
-        -Headers $Headers  `
-        -ContentType "application/json-patch+json" `
-        -Body $jsonBody
+    try {
 
-    return $newWorkItem
+        $newWorkItem = Invoke-RestMethod `
+            -Uri $createUrl `
+            -Method Post `
+            -Headers $Headers `
+            -ContentType "application/json-patch+json" `
+            -Body $jsonBody `
+            -ErrorAction Stop
+       
+        return $newWorkItem
+    }
+    catch {
+
+        $createError = $_
+
+        # ------------------------------------------------------------
+        # Determine whether the creation failure is ambiguous/transient
+        # ------------------------------------------------------------
+
+        $isRetryable = Test-AdoRetryableException `
+            -ErrorRecord $createError
+
+        # Permanent failure: Bad Request, Unauthorized, Not Found, etc.
+        if (-not $isRetryable) {
+            throw
+        }
+
+        Write-Warning `
+            "User Story creation returned a transient error. Checking whether the clone was created..."
+
+        # ------------------------------------------------------------
+        # Try to recover the clone using its MCO tag
+        # ------------------------------------------------------------
+
+        for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+
+            $foundCloneId = Find-AdoWorkItemByMcoTag `
+                -CloneOperationTag $CloneOperationTag `
+                -OrganizationUrl $OrganizationUrl `
+                -Project $Project `
+                -Headers $Headers `
+                -MaxAttempts $MaxAttempts `
+                -RetryDelaySeconds $RetryDelaySeconds
+
+            if ($null -ne $foundCloneId) {
+
+                Write-Host `
+                    "Clone recovered successfully using operation tag '$CloneOperationTag'." `
+                    -ForegroundColor Green
+
+                # Retrieve the complete work item because callers expect
+                # the same object normally returned by the creation POST.
+                $recoveredWorkItem = Get-AdoWorkItem `
+                    -WorkItemId $foundCloneId `
+                    -OrganizationUrl $OrganizationUrl `
+                    -Project $Project `
+                    -Headers $Headers `
+                    -MaxAttempts $MaxAttempts `
+                    -RetryDelaySeconds $RetryDelaySeconds
+
+                return $recoveredWorkItem
+            }
+
+            if ($attempt -lt $MaxAttempts) {
+
+                $delaySeconds =
+                $RetryDelaySeconds *
+                [math]::Pow(2, $attempt - 1)
+
+                Write-Warning `
+                    "Clone not found yet. Retrying recovery in $delaySeconds second(s) (attempt $($attempt + 1) of $MaxAttempts)..."
+
+                Start-Sleep -Seconds $delaySeconds
+            }
+        }
+
+        # ------------------------------------------------------------
+        # Creation result remains ambiguous
+        # ------------------------------------------------------------
+
+        throw $createError
+    }
 
 }
 
@@ -968,58 +1453,33 @@ function Copy-AdoAttachments {
 
             Write-Host "Uploading attachment..."
 
-            $uploadedAttachment = Invoke-RestMethod `
+            $uploadedAttachment = Invoke-AdoAttachmentUpload `
                 -Uri $uploadUrl `
-                -Method Post `
-                -Headers $Headers  `
-                -ContentType "application/octet-stream" `
+                -Headers $Headers `
                 -Body $fileBytes
                   
             Write-Host "Upload successful." -ForegroundColor Green
-            Write-Host "Attachment ID: $($uploadedAttachment.id)"
+           
+            $uploadedAttachmentId = [string]$uploadedAttachment.id
+
+            Write-Host "Attachment ID: $($uploadedAttachmentId)"
 
             # ----------------------------------------------------
             # Link uploaded attachment to cloned work item
             # ----------------------------------------------------
-
-            $attachmentPatch = ConvertTo-Json -InputObject @(
-                @{
-                    op    = "add"
-                    path  = "/relations/-"
-                    value = @{
-                        rel        = "AttachedFile"
-                        url        = [string]$uploadedAttachment.url
-                        attributes = @{
-                            name = [string]$fileName
-                        }
-                    }
-                }
-            ) -Depth 10 -Compress
-
-            # Validate the JSON before calling Azure DevOps
-
-            if ([string]::IsNullOrWhiteSpace($attachmentPatch)) {
-                throw "The attachment JSON Patch body is empty."
-            }
-
-            # Optional validation: this throws an error if JSON is malformed
-
-            $null = $attachmentPatch | ConvertFrom-Json
-
-            # ----------------------------------------------------
-            # Link uploaded attachment to cloned work item
-            # ----------------------------------------------------
-
-            $updateUrl = "$OrganizationUrl/$Project/_apis/wit/workitems/" + "$DestinationWorkItemId" + "?api-version=7.1"
 
             Write-Host "Linking attachment to cloned User Story..."
 
-            $null = Invoke-RestMethod `
-                -Uri $updateUrl `
-                -Method Patch `
+            Add-AdoAttachmentRelation `
+                -WorkItemId $DestinationWorkItemId `
+                -AttachmentId $uploadedAttachmentId `
+                -AttachmentUrl ([string]$uploadedAttachment.url) `
+                -FileName $fileName `
+                -OrganizationUrl $OrganizationUrl `
+                -Project $Project `
                 -Headers $Headers `
-                -ContentType "application/json-patch+json" `
-                -Body ([System.Text.Encoding]::UTF8.GetBytes($attachmentPatch))
+                -MaxAttempts $MaxAttempts `
+                -RetryDelaySeconds $RetryDelaySeconds
 
             Write-Host "Attachment linked successfully." -ForegroundColor Green
 
@@ -1027,7 +1487,7 @@ function Copy-AdoAttachments {
             # Verify relation returned by Azure DevOps
             # ----------------------------------------------------
 
-            $uploadedAttachmentId = [string]$uploadedAttachment.id
+            
          
             $attachmentVerified = Test-AdoAttachment `
                 -WorkItemId $DestinationWorkItemId `
@@ -1203,6 +1663,10 @@ function Invoke-UserStoryClone {
     # Create cloned User Story
     # ------------------------------------------------------------
 
+    $cloneOperationTag = "MCO_$([Guid]::NewGuid().ToString())"
+
+    Write-Host "Creating clone with operation tag: $cloneOperationTag" -ForegroundColor Yellow
+    
     $newWorkItem = New-AdoUserStoryClone `
         -SourceWorkItem $workItem `
         -CloneTitle $cloneTitle `
@@ -1211,12 +1675,23 @@ function Invoke-UserStoryClone {
         -IterationPath $iterationPath `
         -OrganizationUrl $organizationUrl `
         -Project $project `
-        -Headers $Headers
+        -Headers $Headers `
+        -CloneOperationTag $cloneOperationTag `
+        -MaxAttempts $maxAttempts `
+        -RetryDelaySeconds $retryDelaySeconds
 
     Write-Host ""
     Write-Host "Clone created successfully." -ForegroundColor Green
-
     Write-Host "Clone ID: $($newWorkItem.id)"
+
+    Remove-AdoCloneOperationTag `
+        -WorkItemId $newWorkItem.id `
+        -CloneOperationTag $cloneOperationTag `
+        -OrganizationUrl $organizationUrl `
+        -Project $project `
+        -Headers $Headers `
+        -MaxAttempts $maxAttempts `
+        -RetryDelaySeconds $retryDelaySeconds
 
     # ------------------------------------------------------------
     # Default attachment summary

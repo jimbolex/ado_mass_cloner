@@ -4,53 +4,51 @@
 
     <AzureDevOps>
 
-        <OrganizationUrl>https://upsdiv.visualstudio.fail</OrganizationUrl>
+        <OrganizationUrl>https://upsdiv.visualstudio.com</OrganizationUrl>
         <Project>Core</Project>
 
     </AzureDevOps>
 
     <Destination>
 
-        <AreaPath>Core</AreaPath>
-        <IterationPath>Core</IterationPath>
+        <AreaPath><!-- Specify the area path here --></AreaPath>
+        <IterationPath><!-- Specify the iteration path here --></IterationPath>
 
     </Destination>
 
     <CloneOptions>
 
-        <CopyAttachments>true</CopyAttachments>
-        <ReplaceQAWithUAT>true</ReplaceQAWithUAT>
-        <DelayBetweenStoriesSeconds>2</DelayBetweenStoriesSeconds>
+        <CopyAttachments><!-- Specify true or false whether to copy attachments here --></CopyAttachments>
+        <ReplaceQAWithUAT><!-- Specify true or false whether to replace QA with UAT here --></ReplaceQAWithUAT>
+        <DelayBetweenStoriesSeconds><!-- Specify the delay between stories in seconds here e.g., 2 --></DelayBetweenStoriesSeconds>
         
     </CloneOptions>
 
     <UserStoriesSource>
 
-        <UseLocalFolder>true</UseLocalFolder>
-        <UseTemplate>true</UseTemplate>
+        <UseLocalFolder><!-- Specify true or false whether to use local folder here --></UseLocalFolder>
+        <UseTemplate><!-- Specify true or false whether to use template here --></UseTemplate>
 
         <Template>
-            <Folder>Template</Folder>
-            <FileName>US To Clone Template.txt</FileName>
+            <Folder><!-- Specify the template folder path here, absolute or relative --></Folder>
+            <FileName><!-- Specify the template file name here --></FileName>
         </Template>
 
         <LocalFolder>
-            <InputFolder>Input</InputFolder>
-            <DoneFolder>Input/Done</DoneFolder>
-            <RetryFolder>Input/Retry</RetryFolder>      
+            <InputFolder><!-- Specify the input folder path here, absolute or relative --></InputFolder>
+            <DoneFolder><!-- Specify the done folder path here, absolute or relative --></DoneFolder>      
         </LocalFolder>
 
         <OneDrive>
-            <InputFolder>UPS NON-CIM - US to Clone</InputFolder>
-            <DoneFolder>UPS NON-CIM - US to Clone/Done</DoneFolder>
-            <RetryFolder>UPS NON-CIM - US to Clone/Retry</RetryFolder>  
+            <InputFolder><!-- Specify the OneDrive input folder path here, absolute or relative --></InputFolder>
+            <DoneFolder><!-- Specify the OneDrive done folder path here, absolute or relative --></DoneFolder>
         </OneDrive>       
 
     </UserStoriesSource>
 
     <Retry>
-        <RetryAttempts>3</RetryAttempts>
-        <RetryDelaySeconds>2</RetryDelaySeconds>
+        <RetryAttempts><!-- Specify the number of retry attempts here --></RetryAttempts>
+        <RetryDelaySeconds><!-- Specify the retry delay in seconds here, e.g., 2 --></RetryDelaySeconds>
     </Retry>
 
 </Configuration>
