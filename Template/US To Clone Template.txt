@@ -20,10 +20,18 @@
 #    format established in bullet #2.							#
 # 5. This could be a shared file in a cloud folder, so be careful not to delete any	#
 #    other User Story IDs already available in this file while you add yours and	#
-#    manually save your changes (ctrl + s) before closing the file.			#
+#    manually save your changes immediately (ctrl + s) once you're done close the file.	#
 #=======================================================================================#
 
-# Any custom header if you like
+# HRS
+
+# DTC
+
+# FNS
+
+# QA
+
+# UAT
 
 
 
