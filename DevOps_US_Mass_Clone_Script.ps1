@@ -24,6 +24,165 @@ $delayBetweenStoriesSeconds = [int](
 # FUNCTIONS
 # ============================================================
 
+function Get-AdoAuthenticationHeaders {
+
+    param (
+        [Parameter(Mandatory)]
+        [xml]$Config
+    )
+
+    $authenticationMethod = [string]$Config.Configuration.Authentication.Method
+
+    switch ($authenticationMethod) {
+
+        "EntraID" {
+
+            Write-Host "Authentication method: Microsoft Entra ID"
+
+            # Verify Azure CLI installation
+            if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
+                throw "Azure CLI is not installed. Install Azure CLI or select PAT authentication."
+            }
+
+            $tenantId = [string]$Config.Configuration.Authentication.TenantId
+
+            if ([string]::IsNullOrWhiteSpace($tenantId)) {
+                throw "TenantId is required for EntraID authentication."
+            }
+
+            $tokenInfo = Get-AdoEntraToken -TenantId $tenantId
+
+            Write-Host "Azure DevOps access token acquired successfully." `
+                -ForegroundColor Green
+
+            $script:adoTokenExpiresAt = $tokenInfo.ExpiresAt
+
+            return @{
+                Authorization = "Bearer $($tokenInfo.AccessToken)"
+            }
+
+            if ($LASTEXITCODE -ne 0 -or
+                [string]::IsNullOrWhiteSpace($accessToken)) {
+
+                throw "Azure DevOps access token could not be acquired. Run 'az login --tenant $tenantId --allow-no-subscriptions' and try again."
+            }
+
+            Write-Host "Azure DevOps access token acquired successfully." -ForegroundColor Green
+
+            return @{
+                Authorization = "Bearer $accessToken"
+            }
+        }
+
+        "PAT" {
+
+            Write-Host "Authentication method: Personal Access Token"
+
+            $patSecure = Read-Host "Enter your Azure DevOps PAT" -AsSecureString
+
+            $credential = New-Object `
+                System.Management.Automation.PSCredential("PAT", $patSecure)
+
+            $pat = $credential.GetNetworkCredential().Password
+
+            if ([string]::IsNullOrWhiteSpace($pat)) {
+                throw "PAT cannot be empty."
+            }
+
+            $base64AuthInfo = [Convert]::ToBase64String(
+                [Text.Encoding]::ASCII.GetBytes(":$pat")
+            )
+
+            return @{
+                Authorization = "Basic $base64AuthInfo"
+            }
+        }
+
+        default {
+
+            throw "Unsupported authentication method '$authenticationMethod'. Valid options: EntraID, PAT."
+        }
+    }
+}
+
+function Get-AdoEntraToken {
+
+    param (
+        [Parameter(Mandatory)]
+        [string]$TenantId
+    )
+
+    $tokenJson = az account get-access-token `
+        --tenant $TenantId `
+        --resource 499b84ac-1321-427f-aa17-267ca6975798 `
+        --output json
+
+    if ($LASTEXITCODE -ne 0 -or
+        [string]::IsNullOrWhiteSpace($tokenJson)) {
+
+        throw "Unable to acquire Azure DevOps access token."
+    }
+
+    $tokenInfo = $tokenJson | ConvertFrom-Json
+
+    if ([string]::IsNullOrWhiteSpace($tokenInfo.accessToken)) {
+        throw "Azure CLI returned an empty access token."
+    }
+
+    $expiresAt = [DateTimeOffset]::FromUnixTimeSeconds(
+        [long]$tokenInfo.expires_on
+    )
+
+    if ($expiresAt -le [DateTimeOffset]::UtcNow.AddMinutes(5)) {
+        throw "Azure CLI returned a token that is expired or too close to expiration."
+    }
+
+    return [PSCustomObject]@{
+        AccessToken = $tokenInfo.accessToken
+        ExpiresAt   = $expiresAt
+    }
+}
+
+function Update-AdoAccessTokenIfNeeded {
+
+    param (
+        [Parameter(Mandatory)]
+        [xml]$Config,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Headers
+    )
+
+    $authenticationMethod = [string]$Config.Configuration.Authentication.Method
+
+    # PAT authentication does not require Entra token renewal
+    if ($authenticationMethod -ne "EntraID") {
+        return
+    }
+
+    $refreshThreshold = [DateTimeOffset]::UtcNow.AddMinutes(5)
+
+    if ($script:adoTokenExpiresAt -gt $refreshThreshold) {
+        return
+    }
+
+    Write-Host ""
+    Write-Host "Azure DevOps access token is nearing expiration. Renewing..." `
+        -ForegroundColor Yellow
+
+    $tenantId = [string]$Config.Configuration.Authentication.TenantId
+
+    $tokenInfo = Get-AdoEntraToken -TenantId $tenantId
+
+    # Update existing headers
+    $Headers.Authorization = "Bearer $($tokenInfo.AccessToken)"
+
+    $script:adoTokenExpiresAt = $tokenInfo.ExpiresAt
+
+    Write-Host "Azure DevOps access token renewed successfully." `
+        -ForegroundColor Green
+}
+
 function Resolve-FolderPath {
 
     param(
@@ -1880,20 +2039,9 @@ Write-Host ""
 
 # AUTHENTICATION =============================================================
 if ($workItemIds.Count -gt 0) {
-    $patSecure = Read-Host "Enter your Azure DevOps PAT" -AsSecureString
 
-    $credential = New-Object `
-        System.Management.Automation.PSCredential("PAT", $patSecure)
+    $headers = Get-AdoAuthenticationHeaders -Config $config
 
-    $pat = $credential.GetNetworkCredential().Password
-
-    $base64AuthInfo = [Convert]::ToBase64String(
-        [Text.Encoding]::ASCII.GetBytes(":$pat")
-    )
-
-    $headers = @{
-        Authorization = "Basic $base64AuthInfo"
-    }
 }
 # ============================================================================
 
@@ -1911,6 +2059,10 @@ foreach ($workItemId in $workItemIds) {
 
     try {
 
+        Update-AdoAccessTokenIfNeeded `
+            -Config $config `
+            -Headers $headers
+                
         Write-Host "============================================"
         Write-Host "CLONING USER STORY $workItemId"
         Write-Host "============================================"
@@ -2017,6 +2169,7 @@ if ($workItemIds.Count -gt 0) {
     AssignedTo,
     Details `
         -AutoSize
+
     Write-Host "Processed User Stories archived to: $archivePath"
 
     if ($null -ne $templatePath) {

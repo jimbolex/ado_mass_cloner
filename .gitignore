@@ -4,6 +4,7 @@
 # Ignore dev files
 DevOps_US_Mass_Clone_Script - Dev.ps1
 config - Dev.xml
+test_az_script.ps1
 
 
 # Exceptions

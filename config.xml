@@ -1,31 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 
 <Configuration>
+      <Authentication>
+            <!-- Options: EntraID, PAT -->
+            <Method><!-- Specify the authentication method here, e.g., EntraID or PAT --></Method>
+            <!-- Required only for EntraID authentication -->
+            <TenantId><!-- Specify your AzureDevOps tenant ID here --></TenantId>
+        </Authentication>
 
     <AzureDevOps>
-
-        <OrganizationUrl>https://upsdiv.visualstudio.com</OrganizationUrl>
-        <Project>Core</Project>
-
+        <OrganizationUrl><!-- Specify your AzureDevOps organization URL here --></OrganizationUrl>
+        <Project><!-- Specify your AzureDevOps project name here --></Project>
     </AzureDevOps>
 
     <Destination>
-
         <AreaPath><!-- Specify the area path here --></AreaPath>
         <IterationPath><!-- Specify the iteration path here --></IterationPath>
-
     </Destination>
 
     <CloneOptions>
-
         <CopyAttachments><!-- Specify true or false whether to copy attachments here --></CopyAttachments>
         <ReplaceQAWithUAT><!-- Specify true or false whether to replace QA with UAT here --></ReplaceQAWithUAT>
         <DelayBetweenStoriesSeconds><!-- Specify the delay between stories in seconds here e.g., 2 --></DelayBetweenStoriesSeconds>
-        
     </CloneOptions>
 
     <UserStoriesSource>
-
         <UseLocalFolder><!-- Specify true or false whether to use local folder here --></UseLocalFolder>
         <UseTemplate><!-- Specify true or false whether to use template here --></UseTemplate>
 
@@ -43,7 +42,6 @@
             <InputFolder><!-- Specify the OneDrive input folder path here, absolute or relative --></InputFolder>
             <DoneFolder><!-- Specify the OneDrive done folder path here, absolute or relative --></DoneFolder>
         </OneDrive>       
-
     </UserStoriesSource>
 
     <Retry>
