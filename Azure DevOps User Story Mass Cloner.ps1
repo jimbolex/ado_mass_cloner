@@ -1,10 +1,25 @@
 ﻿# ============================================================
+# APPLICATION DIRECTORY
+# ============================================================
+
+if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+
+    # Running as a compiled EXE
+    $appRoot = [System.AppDomain]::CurrentDomain.BaseDirectory
+}
+else {
+
+    # Running as a PowerShell script
+    $appRoot = $PSScriptRoot
+}
+
+# ============================================================
 # CONFIGURATION / CONTANTS
 # ============================================================
 
 # Reading Config XML
 
-$configPath = Join-Path $PSScriptRoot "config.xml"
+$configPath = Join-Path $appRoot "config - Dev.xml"
 
 if (-not (Test-Path $configPath)) {
     Write-Host "ERROR: config.xml was not found." -ForegroundColor Red
@@ -204,7 +219,7 @@ function Resolve-FolderPath {
     else {
 
         $resolvedFolder = Join-Path `
-            -Path $PSScriptRoot `
+            -Path $appRoot `
             -ChildPath $FolderPath
     }
 
