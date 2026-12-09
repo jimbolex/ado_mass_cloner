@@ -4,7 +4,7 @@
 
 # Reading Config XML
 
-$configPath = Join-Path $PSScriptRoot "config - Dev.xml"
+$configPath = Join-Path $PSScriptRoot "config.xml"
 
 if (-not (Test-Path $configPath)) {
     Write-Host "ERROR: config.xml was not found." -ForegroundColor Red
